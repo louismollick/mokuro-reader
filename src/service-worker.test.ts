@@ -18,9 +18,11 @@ const fetchMock = vi.fn(async (input: string | Request) => {
     return new Response('new Worker(new URL("../workers/engine.worker-abc.js",import.meta.url))');
   }
   if (path === '/_app/immutable/workers/engine.worker-abc.js') {
-    return new Response('import("./chunks/schema-def.js")');
+    // A quoted path that is not a file (zip.js's default config), which the server 404s.
+    return new Response('import("./chunks/schema-def.js");x={workerURI:"./core/not-a-file.js"}');
   }
   if (path === '/') return new Response(shellHtml);
+  if (path.endsWith('/not-a-file.js')) return new Response('', { status: 404 });
   return new Response(`body of ${path}`, { status: 200 });
 });
 
@@ -33,9 +35,6 @@ beforeAll(async () => {
   const cache = {
     addAll: vi.fn(async (paths: string[]) => {
       for (const path of paths) cacheStore.set(path, await fetchMock(path));
-    }),
-    add: vi.fn(async (path: string) => {
-      cacheStore.set(path, await fetchMock(path));
     }),
     match: vi.fn(async (key: string | Request) => {
       const k = typeof key === 'string' ? key : new URL(key.url).pathname;
@@ -79,6 +78,7 @@ describe('service worker offline cache', () => {
         '/_app/immutable/workers/chunks/schema-def.js'
       ])
     );
+    expect(cacheStore.has('/_app/immutable/workers/core/not-a-file.js')).toBe(false);
   });
 
   // A deploy landing mid-install would otherwise cache HTML whose scripts this version lacks.

@@ -55,7 +55,12 @@ async function cacheWorkers(cache) {
       const url = new URL(ref, new URL(path, self.location.origin)).pathname;
       if (!url.startsWith(WORKERS) || seen.has(url)) continue;
       seen.add(url);
-      await cache.add(url);
+      // A quoted path is not always a file (zip.js's default "./core/web-worker-wasm.js" config):
+      // skip what the server says does not exist. Any other failure fails the install.
+      const response = await fetch(url);
+      if (response.status === 404) continue;
+      if (!response.ok) throw new Error(`Worker file ${url}: ${response.status}`);
+      await cache.put(url, response);
       queue.push(url);
     }
   }
