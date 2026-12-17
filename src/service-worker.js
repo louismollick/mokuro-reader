@@ -23,23 +23,42 @@ const ASSETS = [
 // with no page to show offline ("Offline" 503).
 const SHELL = '/';
 
-// Web workers are emitted outside `build`: their hashed URLs appear only inside the chunks that
-// start them (`new URL("../workers/x-hash.js", import.meta.url)`), so read them out of the cached
-// chunks. Without this a deploy drops them from the cache and the dictionary/import workers fail
-// offline until the app is used online again.
-const WORKER_REF = /\.\.\/workers\/[\w.-]+\.js/g;
+// The shell's URL is not versioned, so a deploy landing mid-install (or a stale HTTP cache) could
+// hand this worker another version's HTML, whose scripts are not in this cache. Bypass the HTTP
+// cache and refuse the install unless the HTML starts this build's entry script.
+const ENTRY = ASSETS.find((path) => path.includes('/_app/immutable/entry/start.'));
 
-async function workerUrls(cache) {
-  const urls = new Set();
-  for (const path of ASSETS) {
-    if (!path.endsWith('.js')) continue;
-    const response = await cache.match(path);
-    const text = response ? await response.text() : '';
-    for (const [ref] of text.matchAll(WORKER_REF)) {
-      urls.add(new URL(ref, new URL(path, self.location.origin)).pathname);
+async function cacheShell(cache) {
+  const response = await fetch(SHELL, { cache: 'reload' });
+  const html = await response.clone().text();
+  if (!response.ok || !ENTRY || !html.includes(ENTRY.slice(1))) {
+    throw new Error('App shell is not from this build');
+  }
+  await cache.put(SHELL, response);
+}
+
+// Web workers and their chunks are emitted outside `build`. Their hashed URLs appear only inside
+// the scripts that load them: an app chunk names a worker (`new URL("../workers/x-hash.js",
+// import.meta.url)`), a worker names its chunks (`"./chunks/y-hash.js"`). Follow those references
+// through the cached scripts and cache every worker file found. Without this a deploy drops them
+// from the cache and the dictionary/import workers fail offline until the app is used online.
+const WORKERS = '/_app/immutable/workers/';
+const JS_REF = /["'](\.{1,2}\/[\w./-]+\.js)["']/g;
+
+async function cacheWorkers(cache) {
+  const seen = new Set();
+  const queue = ASSETS.filter((path) => path.endsWith('.js'));
+  while (queue.length) {
+    const path = queue.pop();
+    const text = await (await cache.match(path)).text();
+    for (const [, ref] of text.matchAll(JS_REF)) {
+      const url = new URL(ref, new URL(path, self.location.origin)).pathname;
+      if (!url.startsWith(WORKERS) || seen.has(url)) continue;
+      seen.add(url);
+      await cache.add(url);
+      queue.push(url);
     }
   }
-  return [...urls];
 }
 
 self.addEventListener('install', (event) => {
@@ -48,8 +67,9 @@ self.addEventListener('install', (event) => {
   // own cache untouched. A new version only ever replaces a cache it has fully downloaded.
   async function addFilesToCache() {
     const cache = await caches.open(CACHE);
-    await cache.addAll([...ASSETS, SHELL]);
-    await cache.addAll(await workerUrls(cache));
+    await cache.addAll(ASSETS);
+    await cacheShell(cache);
+    await cacheWorkers(cache);
   }
 
   event.waitUntil(addFilesToCache());
@@ -139,14 +159,17 @@ self.addEventListener('fetch', (event) => {
     // Opening the app: always the cached shell, never a network round trip first. On a network
     // with no real internet a request can hang instead of failing, which left the app blank.
     // Updates arrive through the service worker update flow, not through this response.
-    if (event.request.mode === 'navigate' && !ASSETS.includes(url.pathname)) {
+    // Only for paths one level deep: the shell's asset URLs are relative (`./_app/...`), so under
+    // `/a/b` they would miss. Deeper paths keep the network-first path below.
+    const shallow = url.pathname.lastIndexOf('/') === 0;
+    if (event.request.mode === 'navigate' && shallow && !ASSETS.includes(url.pathname)) {
       const shell = await cache.match(SHELL);
       if (shell) return shell;
       // Not cached (a cache filled by an older worker): fall through to the network.
     }
 
     // `build`/`files` and the workers can always be served from the cache
-    if (ASSETS.includes(url.pathname) || url.pathname.startsWith('/_app/immutable/workers/')) {
+    if (ASSETS.includes(url.pathname) || url.pathname.startsWith(WORKERS)) {
       const cachedResponse = await cache.match(url.pathname);
       if (cachedResponse) {
         return cachedResponse;

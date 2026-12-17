@@ -8,14 +8,19 @@ type InstallHandler = (event: { waitUntil: (p: Promise<unknown>) => void }) => v
 
 let fetchHandler: FetchHandler;
 let installHandler: InstallHandler;
+let shellHtml = '<script>import("./_app/immutable/entry/start.js")</script>';
 const cacheStore = new Map<string, Response>();
 const fetchMock = vi.fn(async (input: string | Request) => {
   const path = new URL(typeof input === 'string' ? input : input.url, self.location.origin)
     .pathname;
-  // The app chunk starts a worker, as Vite emits it.
+  // The app chunk starts a worker, and the worker loads a chunk, as Vite emits them.
   if (path === '/_app/immutable/entry/app.js') {
     return new Response('new Worker(new URL("../workers/engine.worker-abc.js",import.meta.url))');
   }
+  if (path === '/_app/immutable/workers/engine.worker-abc.js') {
+    return new Response('import("./chunks/schema-def.js")');
+  }
+  if (path === '/') return new Response(shellHtml);
   return new Response(`body of ${path}`, { status: 200 });
 });
 
@@ -29,12 +34,15 @@ beforeAll(async () => {
     addAll: vi.fn(async (paths: string[]) => {
       for (const path of paths) cacheStore.set(path, await fetchMock(path));
     }),
+    add: vi.fn(async (path: string) => {
+      cacheStore.set(path, await fetchMock(path));
+    }),
     match: vi.fn(async (key: string | Request) => {
       const k = typeof key === 'string' ? key : new URL(key.url).pathname;
       return cacheStore.get(k)?.clone();
     }),
-    put: vi.fn(async (req: Request, res: Response) => {
-      cacheStore.set(new URL(req.url).pathname, res);
+    put: vi.fn(async (req: string | Request, res: Response) => {
+      cacheStore.set(typeof req === 'string' ? req : new URL(req.url).pathname, res);
     })
   };
   vi.stubGlobal('caches', {
@@ -61,15 +69,27 @@ async function install() {
 }
 
 describe('service worker offline cache', () => {
-  it('precaches the app shell and the workers the app chunks start', async () => {
+  it('precaches the app shell, the workers the app starts and their chunks', async () => {
     await install();
     expect([...cacheStore.keys()]).toEqual(
       expect.arrayContaining([
         '/_app/immutable/entry/app.js',
         '/',
-        '/_app/immutable/workers/engine.worker-abc.js'
+        '/_app/immutable/workers/engine.worker-abc.js',
+        '/_app/immutable/workers/chunks/schema-def.js'
       ])
     );
+  });
+
+  // A deploy landing mid-install would otherwise cache HTML whose scripts this version lacks.
+  it('refuses to install a shell from another build', async () => {
+    const own = shellHtml;
+    shellHtml = '<script>import("./_app/immutable/entry/start.OTHER.js")</script>';
+    try {
+      await expect(install()).rejects.toThrow('App shell is not from this build');
+    } finally {
+      shellHtml = own;
+    }
   });
 
   // A network with no real internet can hang a request instead of failing it:
@@ -83,7 +103,7 @@ describe('service worker offline cache', () => {
       respondWith
     });
     const response = await respondWith.mock.calls[0][0];
-    expect(await response.text()).toBe('body of /');
+    expect(await response.text()).toBe(shellHtml);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
