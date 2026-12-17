@@ -1,11 +1,23 @@
 import { describe, it, expect, vi, beforeAll } from 'vitest';
 
 type FetchHandler = (event: {
-  request: Request;
+  request: Pick<Request, 'url' | 'method' | 'mode'>;
   respondWith: (p: Promise<Response> | Response) => void;
 }) => void;
+type InstallHandler = (event: { waitUntil: (p: Promise<unknown>) => void }) => void;
 
 let fetchHandler: FetchHandler;
+let installHandler: InstallHandler;
+const cacheStore = new Map<string, Response>();
+const fetchMock = vi.fn(async (input: string | Request) => {
+  const path = new URL(typeof input === 'string' ? input : input.url, self.location.origin)
+    .pathname;
+  // The app chunk starts a worker, as Vite emits it.
+  if (path === '/_app/immutable/entry/app.js') {
+    return new Response('new Worker(new URL("../workers/engine.worker-abc.js",import.meta.url))');
+  }
+  return new Response(`body of ${path}`, { status: 200 });
+});
 
 beforeAll(async () => {
   const listeners = new Map<string, EventListener>();
@@ -13,12 +25,13 @@ beforeAll(async () => {
     listeners.set(type, cb);
   }) as typeof self.addEventListener);
 
-  const cacheStore = new Map<string, Response>();
   const cache = {
-    addAll: vi.fn(async () => {}),
+    addAll: vi.fn(async (paths: string[]) => {
+      for (const path of paths) cacheStore.set(path, await fetchMock(path));
+    }),
     match: vi.fn(async (key: string | Request) => {
       const k = typeof key === 'string' ? key : new URL(key.url).pathname;
-      return cacheStore.get(k);
+      return cacheStore.get(k)?.clone();
     }),
     put: vi.fn(async (req: Request, res: Response) => {
       cacheStore.set(new URL(req.url).pathname, res);
@@ -29,10 +42,7 @@ beforeAll(async () => {
     keys: vi.fn(async () => []),
     delete: vi.fn(async () => true)
   });
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async () => new Response('ok', { status: 200 }))
-  );
+  vi.stubGlobal('fetch', fetchMock);
 
   // Non-literal specifier: keeps service-worker.js out of the main TS program
   // (SvelteKit excludes it there because it needs the WebWorker lib), while
@@ -40,7 +50,42 @@ beforeAll(async () => {
   const swModule = './service-worker.js';
   await import(/* @vite-ignore */ swModule);
   fetchHandler = listeners.get('fetch') as unknown as FetchHandler;
+  installHandler = listeners.get('install') as unknown as InstallHandler;
   expect(fetchHandler).toBeTypeOf('function');
+});
+
+async function install() {
+  let done: Promise<unknown> = Promise.resolve();
+  installHandler({ waitUntil: (p) => (done = p) });
+  await done;
+}
+
+describe('service worker offline cache', () => {
+  it('precaches the app shell and the workers the app chunks start', async () => {
+    await install();
+    expect([...cacheStore.keys()]).toEqual(
+      expect.arrayContaining([
+        '/_app/immutable/entry/app.js',
+        '/',
+        '/_app/immutable/workers/engine.worker-abc.js'
+      ])
+    );
+  });
+
+  // A network with no real internet can hang a request instead of failing it:
+  // opening the app must not wait on it.
+  it('opens the app from the cached shell without touching the network', async () => {
+    await install();
+    fetchMock.mockClear();
+    const respondWith = vi.fn();
+    fetchHandler({
+      request: { url: `${self.location.origin}/?x=1`, method: 'GET', mode: 'navigate' },
+      respondWith
+    });
+    const response = await respondWith.mock.calls[0][0];
+    expect(await response.text()).toBe('body of /');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 });
 
 function dispatch(url: string, method = 'GET') {

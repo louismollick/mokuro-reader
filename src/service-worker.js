@@ -17,11 +17,39 @@ const ASSETS = [
   ...files // everything in `static`
 ].filter((path) => !isLargeAsset(path));
 
+// The app shell. SSR is off, so every page is this same HTML and the client router reads the URL.
+// Precached with the version's assets so a new version never activates without it: before, the
+// shell was only cached after an online load, and the deploy-time cache swap left a fresh install
+// with no page to show offline ("Offline" 503).
+const SHELL = '/';
+
+// Web workers are emitted outside `build`: their hashed URLs appear only inside the chunks that
+// start them (`new URL("../workers/x-hash.js", import.meta.url)`), so read them out of the cached
+// chunks. Without this a deploy drops them from the cache and the dictionary/import workers fail
+// offline until the app is used online again.
+const WORKER_REF = /\.\.\/workers\/[\w.-]+\.js/g;
+
+async function workerUrls(cache) {
+  const urls = new Set();
+  for (const path of ASSETS) {
+    if (!path.endsWith('.js')) continue;
+    const response = await cache.match(path);
+    const text = response ? await response.text() : '';
+    for (const [ref] of text.matchAll(WORKER_REF)) {
+      urls.add(new URL(ref, new URL(path, self.location.origin)).pathname);
+    }
+  }
+  return [...urls];
+}
+
 self.addEventListener('install', (event) => {
-  // Create a new cache and add all files to it
+  // Fill a new cache with everything this version needs. All or nothing: if any request fails
+  // (no internet, a dead network), install fails and the previous version keeps running from its
+  // own cache untouched. A new version only ever replaces a cache it has fully downloaded.
   async function addFilesToCache() {
     const cache = await caches.open(CACHE);
-    await cache.addAll(ASSETS);
+    await cache.addAll([...ASSETS, SHELL]);
+    await cache.addAll(await workerUrls(cache));
   }
 
   event.waitUntil(addFilesToCache());
@@ -108,8 +136,17 @@ self.addEventListener('fetch', (event) => {
       return response;
     }
 
-    // `build`/`files` can always be served from the cache
-    if (ASSETS.includes(url.pathname)) {
+    // Opening the app: always the cached shell, never a network round trip first. On a network
+    // with no real internet a request can hang instead of failing, which left the app blank.
+    // Updates arrive through the service worker update flow, not through this response.
+    if (event.request.mode === 'navigate' && !ASSETS.includes(url.pathname)) {
+      const shell = await cache.match(SHELL);
+      if (shell) return shell;
+      // Not cached (a cache filled by an older worker): fall through to the network.
+    }
+
+    // `build`/`files` and the workers can always be served from the cache
+    if (ASSETS.includes(url.pathname) || url.pathname.startsWith('/_app/immutable/workers/')) {
       const cachedResponse = await cache.match(url.pathname);
       if (cachedResponse) {
         return cachedResponse;
