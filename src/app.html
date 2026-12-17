@@ -12,8 +12,11 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <!-- Noto Sans JP is registered by src/lib/util/web-fonts.ts (FontFace API, not a
          stylesheet: a stylesheet font is re-decoded on every media query change). -->
-    <script src="https://apis.google.com/js/api.js"></script>
-    <script src="https://accounts.google.com/gsi/client"></script>
+    <!-- async: a synchronous third-party script blocks the page until it loads, so on a network
+         with no real internet the app (served from the offline cache) stayed blank. The Google
+         Drive code waits for `gapi` / `google.accounts` itself. -->
+    <script async src="https://apis.google.com/js/api.js"></script>
+    <script async src="https://accounts.google.com/gsi/client"></script>
     %sveltekit.head%
     <style>
       /*
