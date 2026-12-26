@@ -34,6 +34,7 @@
   import { warmUpPanelDetector } from '$lib/panel/detect-panels';
   import { showSnackbar } from '$lib/util/snackbar';
   import { pickWordIndex } from '$lib/yomitan/word-pick';
+  import { pullDown } from '$lib/yomitan/pull-down';
   import KanjiView from './KanjiView.svelte';
   import SentenceStrip from './SentenceStrip.svelte';
   import WordView from './WordView.svelte';
@@ -515,35 +516,55 @@
 
   let dragStart: { y: number; time: number } | null = null;
 
-  function handlePointerDown(event: PointerEvent) {
-    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
-    dragStart = { y: event.clientY, time: event.timeStamp };
+  function startDrag(y: number, time: number) {
+    dragStart = { y, time };
     dragging = true;
   }
 
-  function handlePointerMove(event: PointerEvent) {
-    if (dragStart) dragDy = event.clientY - dragStart.y;
+  function moveDrag(y: number) {
+    if (dragStart) dragDy = y - dragStart.y;
   }
 
-  /** Drag up opens to full, drag down steps full to peek and peek to closed; a tap toggles. */
-  function handlePointerUp(event: PointerEvent) {
+  /** Drag up opens to full, drag down steps full to peek and peek to closed. */
+  function endDrag(y: number, time: number) {
     if (!dragStart) return;
-    const dy = event.clientY - dragStart.y;
-    const fast = Math.abs(dy) / Math.max(event.timeStamp - dragStart.time, 1) > 0.5;
-    dragStart = null;
-    dragging = false;
-    dragDy = 0;
-    if (Math.abs(dy) < 8) expanded = !expanded;
-    else if (dy < 0) expanded = dy < -(fast ? 20 : 48) || expanded;
+    const dy = y - dragStart.y;
+    const fast = Math.abs(dy) / Math.max(time - dragStart.time, 1) > 0.5;
+    cancelDrag();
+    if (dy < 0) expanded = dy < -(fast ? 20 : 48) || expanded;
     else if (expanded) expanded = dy < (fast ? 40 : 96);
     else if (dy > (fast ? 30 : 64)) onClose();
   }
 
-  function handlePointerCancel() {
+  function cancelDrag() {
     dragStart = null;
     dragging = false;
     dragDy = 0;
   }
+
+  function handlePointerDown(event: PointerEvent) {
+    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+    startDrag(event.clientY, event.timeStamp);
+  }
+
+  /** On the handle, a tap toggles between peek and full. */
+  function handlePointerUp(event: PointerEvent) {
+    if (dragStart && Math.abs(event.clientY - dragStart.y) < 8) {
+      cancelDrag();
+      expanded = !expanded;
+    } else endDrag(event.clientY, event.timeStamp);
+  }
+
+  // The content drags the sheet down too, once it is scrolled to its top.
+  $effect(() => {
+    if (desktop || !scroller) return;
+    return pullDown(scroller, {
+      onStart: startDrag,
+      onMove: moveDrag,
+      onEnd: endDrag,
+      onCancel: cancelDrag
+    });
+  });
 
   function handleEscape(event: KeyboardEvent) {
     if (!request || event.key !== 'Escape') return;
@@ -588,9 +609,9 @@
       class="handle"
       aria-label={expanded ? 'Collapse' : 'Expand'}
       onpointerdown={handlePointerDown}
-      onpointermove={handlePointerMove}
+      onpointermove={(event) => moveDrag(event.clientY)}
       onpointerup={handlePointerUp}
-      onpointercancel={handlePointerCancel}
+      onpointercancel={cancelDrag}
     >
       <span></span>
     </button>
