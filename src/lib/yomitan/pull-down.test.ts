@@ -52,6 +52,23 @@ describe('pullDown', () => {
     expect(handlers.onEnd).not.toHaveBeenCalled();
   });
 
+  it('leaves a scroll that reaches the top mid-gesture to the browser', () => {
+    scroller.scrollTop = 20;
+    touch('touchstart', 10, 100, 0);
+    scroller.scrollTop = 0;
+    expect(touch('touchmove', 10, 150, 50)).toBe(true);
+    expect(handlers.onStart).not.toHaveBeenCalled();
+  });
+
+  it('moving back up undoes the pull and no more', () => {
+    touch('touchstart', 10, 100, 0);
+    touch('touchmove', 10, 150, 50);
+    touch('touchmove', 10, 40, 90);
+    touch('touchend', 10, 40, 100);
+    expect(handlers.onMove).toHaveBeenLastCalledWith(108);
+    expect(handlers.onEnd).toHaveBeenCalledWith(108, 100);
+  });
+
   it('ends the pull when the touched element was removed under the finger', () => {
     touch('touchstart', 10, 100, 0);
     touch('touchmove', 10, 150, 50);

@@ -9,6 +9,7 @@ export const LONG_PRESS_MS = 400;
 interface PullHandlers {
   /** The pull began: `y` is where it counts from, `time` when the finger landed. */
   onStart: (y: number, time: number) => void;
+  /** `y` never goes above where the pull began: moving back up undoes it, and no more. */
   onMove: (y: number) => void;
   onEnd: (y: number, time: number) => void;
   onCancel: () => void;
@@ -41,7 +42,7 @@ export function pullDown(scroller: HTMLElement, handlers: PullHandlers): () => v
 
   function handleStart(event: TouchEvent) {
     finish();
-    if (event.touches.length !== 1 || !event.target) return;
+    if (event.touches.length !== 1 || !event.target || scroller.scrollTop > 0) return;
     const { clientX: x, clientY: y } = event.touches[0];
     start = { x, y, time: event.timeStamp };
     // On the touched element itself: a view that swaps mid-pull removes it, and its touchend then
@@ -50,7 +51,11 @@ export function pullDown(scroller: HTMLElement, handlers: PullHandlers): () => v
     const { signal } = touch;
     (event.target as HTMLElement).addEventListener(
       'touchend',
-      (event) => finish({ y: event.changedTouches[0].clientY, time: event.timeStamp }),
+      (event) =>
+        finish({
+          y: Math.max(event.changedTouches[0].clientY, y + PULL_SLOP),
+          time: event.timeStamp
+        }),
       { signal }
     );
     event.target.addEventListener('touchcancel', () => finish(), { signal });
@@ -64,7 +69,7 @@ export function pullDown(scroller: HTMLElement, handlers: PullHandlers): () => v
       const dy = y - start.y;
       if (Math.max(dx, Math.abs(dy)) < PULL_SLOP) return;
       const longPress = event.timeStamp - start.time >= LONG_PRESS_MS;
-      if (dy <= dx || scroller.scrollTop > 0 || longPress) {
+      if (dy <= dx || longPress) {
         start = null;
         return;
       }
@@ -72,7 +77,7 @@ export function pullDown(scroller: HTMLElement, handlers: PullHandlers): () => v
       handlers.onStart(start.y + PULL_SLOP, start.time);
     }
     if (event.cancelable) event.preventDefault();
-    handlers.onMove(y);
+    handlers.onMove(Math.max(y, start.y + PULL_SLOP));
   }
 
   /**
