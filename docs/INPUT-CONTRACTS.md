@@ -74,6 +74,11 @@ OCR text boxes own their gestures (see `gesture-target.ts`):
   call `onDismissLookup` before the overlay toggle and stop if it returns true
   (and `cancel()` the discriminator, which also drops the pending text-box
   dismissal below). It never turns the page, toggles the overlay or zooms.
+- **A finger can pull the Lookup Sheet down from anywhere on it**
+  (`src/lib/yomitan/pull-down.ts`), but only when its content is scrolled to
+  the top and the finger moved right away. Taps, scrolling back up and
+  long-press text selection stay the browser's; a mouse drag in the sheet is
+  always text selection.
 - After interacting with a text box, the next tap outside is a
   **dismissal** — it must not toggle the overlay
   (`TapDiscriminator.noteTextBoxInteraction`).
